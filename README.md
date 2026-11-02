@@ -1,115 +1,75 @@
-# cat-engine
+# cat_engine
 
-An IRT-based Computerized Adaptive Testing (CAT) engine for multi-domain
-organizational-diagnosis surveys, implementing the methodology described in:
+GRM-based multi-domain adaptive administration for organizational-diagnosis surveys: the psychometric core, the
+adaptive-session algorithm, and the validation pipeline behind the results of
 
-> [author], "[title]," _IEEE Access_, [year/no/no], [year]. DOI:
+> Y. Jo, H. Chu, and S. Lee, "Design and Empirical Validation of an IRT-based Adaptive Organizational Diagnosis
+> Survey System," *IEEE Access* (under review).
 
-This repository accompanies the paper and is provided for **methodological
-transparency and reproducibility**. It contains the core CAT algorithm and
-example/template scripts. **It does not contain any survey response data,
-company identifiers, item content, or trained item-bank parameters** from
-the study reported in the paper — those are proprietary to the
-organizations that participated in the underlying diagnostic service and
-cannot be shared (see Data Availability Statement in the paper).
+The batch API endpoints, session persistence, and scheduler are part of the survey operator's backend and are
+given as pseudocode in Appendix C of the paper. The repository contains no survey responses, item wording,
+calibrated parameters, or case-level results.
 
-## What's included
+## Contents
+
+| Path | |
+|---|---|
+| `cat_engine/irt_model.py` | GRM probabilities and item information on a 161-point grid on [-4, 4] |
+| `cat_engine/calibration.py` | MML calibration with girth 0.8.0 |
+| `cat_engine/keying.py` | keying rule for negatively worded items (Section V-A) |
+| `cat_engine/adaptive_session.py` | `CATSession`: EAP scoring, posterior-SD stopping, randomesque selection, batches (Algorithm 1), resumable state with parameter-set version |
+| `cat_engine/cross_domain.py` | optional cross-domain prior (Eq. (5)) |
+| `validation/` | analyses of Section V and the appendices |
+| `tests/` | tests on synthetic item banks |
+| `examples/synthetic_demo.py` | demonstration on simulated data |
+
+## Install and test
 
 ```
-cat_engine/
-    irt_model.py        GRM category-probability and Fisher-information math
-    calibration.py       Offline GRM item-parameter calibration (via `girth`)
-    adaptive_session.py  Online adaptive item-selection session (CATSession)
-    cross_domain.py      Cross-domain information transfer (informed prior)
-
-examples/
-    synthetic_demo.py            Fully self-contained demo on SIMULATED data.
-                                  Run this to see the full calibrate -> adapt
-                                  -> evaluate pipeline working end to end.
-    validate_pipeline_template.py Template showing the split-sample validation
-                                  procedure used in the paper (Section V-A/V-B).
-                                  Not runnable as-is -- adapt `load_cases()`
-                                  to your own data source.
-    robustness_analysis.py       Generic bootstrap / leave-one-organization-out
-                                  robustness check (paper Section V-B,
-                                  "Robustness to Company-Level Influence").
-                                  Runnable against any results file matching
-                                  the documented JSON-Lines schema.
-```
-
-## What's NOT included
-
-- Any raw survey response data (`raw_data/*.xlsx` in the paper's internal
-  project) or any file/company-name mapping.
-- The specific item bank / questionnaire content used by the diagnostic
-  service.
-- Calibrated item parameters (discrimination, thresholds) from the real
-  data, since these could partially reveal proprietary questionnaire
-  structure.
-- The exact per-company validation results underlying the paper's tables
-  (these are aggregated/anonymized in the paper itself; see Table 7 and
-  the robustness subsection for the reported summary statistics).
-
-## Installation
-
-```bash
 pip install -r requirements.txt
+python3 -m pytest tests
+python3 examples/synthetic_demo.py
 ```
 
-## Quick start
+## Validation pipeline
 
-```bash
-cd examples
-python synthetic_demo.py
+The inputs are described in `DATA_FORMAT.md`; set `CAT_WORKDIR` to the directory that holds them. Default settings
+are those of Section V-A (50/50 split with seed 42, tau = 0.35, m = 3, B = 1, k = 5; 10 replications for k > 1).
+The scripts are resumable.
+
+```
+cd validation
+python3 mapping.py build
+python3 run_main.py
+python3 run_careless.py; python3 run_timing.py; python3 run_companyA.py
+python3 run_recovery.py; python3 run_probe_smalln.py; python3 run_transfer.py
+python3 run_prospective.py; python3 run_dif_years.py
+python3 run_psych.py; python3 run_fit_boot.py
+python3 dif_between_orgs.py; python3 dif_between_orgs.py summarize
+python3 mapping.py sensitivity
+python3 aggregate.py        # results/registry.json
+python3 make_figs.py
 ```
 
-This simulates a 20-item domain with known ability/item parameters, splits
-respondents into a calibration and evaluation set, calibrates a GRM item
-bank, and reports the CAT-vs-full-item correlation and item-reduction rate
-— the same two headline metrics the paper reports in Table 7. Numbers will
-differ from the paper's reported results since this demo uses simulated,
-not real, data; its purpose is to demonstrate the pipeline mechanics.
+| Paper | Script |
+|---|---|
+| Tables 2-4 | `run_careless.py` |
+| Table 5 | `run_timing.py` |
+| Tables 6, 8-13, 15, 17, 18, 20 | `run_main.py` |
+| Table 14 | `run_main.py`, `run_recovery.py`, `run_probe_smalln.py` |
+| Table 16, Fig. 5 | `run_transfer.py` |
+| Table 19, Fig. 6 | `run_companyA.py` |
+| Table 21 | `run_prospective.py`, `run_dif_years.py` |
+| Table 22 | `run_psych.py` |
+| Table 23 | `run_fit_boot.py` |
+| Table 24 | `dif_between_orgs.py` |
+| Section V-A, domain mapping | `mapping.py` |
+| Figs. 2-6 | `make_figs.py` |
 
-## Relationship to the paper
+`validation/common.simulate` is a vectorized version of `CATSession` used for the replays. The two produce the same
+item sequences, test lengths, estimates, and posterior SDs when given the same random draws (`tests/test_engine.py`).
 
-| Paper section                                          | Code                                     |
-| ------------------------------------------------------ | ---------------------------------------- |
-| Section IV-B/IV-C (GRM, item selection)                | `cat_engine/irt_model.py`                |
-| Section IV-B (offline calibration)                     | `cat_engine/calibration.py`              |
-| Section IV-C/IV-D (adaptive session, exposure control) | `cat_engine/adaptive_session.py`         |
-| Section IV-E (cross-domain information transfer)       | `cat_engine/cross_domain.py`             |
-| Section V-A/V-B (split-sample validation)              | `examples/validate_pipeline_template.py` |
-| Section V-B, "Robustness to Company-Level Influence"   | `examples/robustness_analysis.py`        |
+## License
 
-## Reproducing the paper's headline results
-
-The paper's reported figures (e.g. mean r = 0.960, mean item reduction =
-69.6% across 169 validated company-domain cases) come from the real
-organizational-diagnosis dataset described in the paper's Data Availability
-Statement and cannot be reproduced from this repository alone, since the
-underlying response data is proprietary. What _can_ be verified here is
-that the algorithm itself — the calibration, item-selection, and stopping-
-rule logic — is implemented exactly as described in the paper's equations
-and matches the behavior reported for the synthetic demo above.
-
-## Citation
-
-If you use this code, please cite the paper:
-
-```bibtex
-@article{[citekey],
-  title   = {[title]},
-  author  = {[author]},
-  journal = {IEEE Access},
-  year    = {[year]},
-  doi     = {[DOI]}
-}
-```
-
-## AI-assisted development disclosure
-
-Portions of this code were implemented and refactored with the assistance
-of a generative AI tool (Claude, Anthropic), under the author's direction
-and review, consistent with the AI-use disclosure in the accompanying
-paper's Acknowledgment section. The author is responsible for the
-correctness and behavior of all code in this repository.
+PolyForm Noncommercial License 1.0.0 (see `LICENSE`): free for research, teaching, and other noncommercial use.
+For commercial use, contact the authors.

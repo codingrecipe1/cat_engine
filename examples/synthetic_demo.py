@@ -1,143 +1,42 @@
-from __future__ import annotations
+"""Demonstration on simulated data: keying, calibration, batched sessions, store and resume, comparison with
+full-form scores."""
+import os, sys, json
+import numpy as np, pandas as pd
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from cat_engine import ItemBank, CATSession, flips
+from cat_engine.calibration import calibrate_domain
 
-import os
-import sys
+rng = np.random.default_rng(2026)
+J, N = 24, 600
+a_true = rng.uniform(1.0, 2.8, J); b_true = np.sort(rng.normal(0, 1, (J, 4)), axis=1)
+true_bank = ItemBank([f"item{j:02d}" for j in range(J)], a_true, b_true)
+theta = rng.normal(size=N)
+gi = np.argmin(np.abs(true_bank.theta_grid[None, :] - theta[:, None]), axis=1)
+X = np.zeros((N, J), int)
+for j in range(J):
+    p = true_bank.probs[j][gi]; X[:, j] = (rng.random(N)[:, None] > np.cumsum(p, 1)).sum(1).clip(0, 4) + 1
+reverse = [j for j in range(J) if j % 3 == 2]
+X[:, reverse] = 6 - X[:, reverse]
+data = pd.DataFrame(X, columns=true_bank.item_ids)
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+# offline: split, keying on the calibration half, calibration
+perm = rng.permutation(N); cal, ev = data.iloc[perm[: N // 2]].copy(), data.iloc[perm[N // 2:]].copy()
+rev = flips(cal)
+for c in rev: cal[c] = 6 - cal[c]; ev[c] = 6 - ev[c]
+print("reverse-keyed items found:", len(rev), "of", len(reverse))
+p = calibrate_domain(cal, min_sample=100)
+bank = ItemBank(p["item_ids"], np.array(p["discrimination"]), np.array(p["thresholds"]), param_set_id="demo-2026-v1")
 
-import numpy as np
-import pandas as pd
-
-from cat_engine import CATSession, ItemBank, calibrate_domain
-
-
-def simulate_grm_responses(
-    n_respondents: int, n_items: int, rng: np.random.Generator, n_categories: int = 5
-) -> tuple[pd.DataFrame, np.ndarray]:
-    true_theta = rng.normal(0, 1, size=n_respondents)
-    true_a = rng.uniform(0.8, 2.2, size=n_items)
-    # K-1 sorted, increasing category thresholds per item, roughly spanning [-2, 2]
-    true_b = np.sort(rng.normal(0, 1.1, size=(n_items, n_categories - 1)), axis=1)
-
-    responses = np.zeros((n_respondents, n_items), dtype=int)
-    for j in range(n_items):
-        pstar = 1.0 / (
-            1.0 + np.exp(-true_a[j] * (true_theta[:, None] - true_b[j][None, :]))
-        )
-        ones = np.ones((n_respondents, 1))
-        zeros = np.zeros((n_respondents, 1))
-        pfull = np.concatenate([ones, pstar, zeros], axis=1)
-        probs = np.clip(pfull[:, :-1] - pfull[:, 1:], 1e-6, 1.0)
-        probs = probs / probs.sum(axis=1, keepdims=True)
-        cum = np.cumsum(probs, axis=1)
-        u = rng.uniform(size=n_respondents)
-        cat_idx = (u[:, None] > cum).sum(axis=1)  # 0-indexed category
-        responses[:, j] = (
-            cat_idx + 1
-        )  # store as 1..K, matching the paper's raw Likert coding
-
-    cols = [f"item_{j + 1:02d}" for j in range(n_items)]
-    return pd.DataFrame(responses, columns=cols), true_theta
-
-
-def full_item_eap(bank: ItemBank, resp_0indexed: np.ndarray) -> np.ndarray:
-    grid = bank.theta_grid
-    prior = np.exp(-0.5 * grid**2)
-    out = np.zeros(len(resp_0indexed))
-    for r in range(len(resp_0indexed)):
-        post = prior.copy()
-        for j in range(bank.n_items()):
-            post = post * bank.probs[j][:, resp_0indexed[r, j]]
-        post = post / post.sum()
-        out[r] = (post * grid).sum()
-    return out
-
-
-def run_cat(
-    bank: ItemBank,
-    resp_row: np.ndarray,
-    sem_threshold: float = 0.35,
-    min_items: int = 3,
-):
-    session = CATSession(bank, sem_threshold=sem_threshold, min_items=min_items)
-    while not session.should_stop():
-        item_id = session.next_item()
-        if item_id is None:
-            break
-        session.update(item_id, resp_row[bank.index_of(item_id)])
-    res = session.result()
-    return res["theta_hat"], res["sem"], res["n_items_used"]
-
-
-def main():
-    rng = np.random.default_rng(42)
-    n_items = 20
-    n_respondents = 400
-
-    df, _true_theta = simulate_grm_responses(n_respondents, n_items, rng)
-
-    # Split-sample design: half for calibration, half for evaluation (Section V-A)
-    perm = rng.permutation(n_respondents)
-    calib = df.iloc[perm[: n_respondents // 2]]
-    evalset = df.iloc[perm[n_respondents // 2 :]]
-
-    print(
-        f"Simulated {n_respondents} respondents x {n_items} items "
-        f"(5-point Likert). Calibration n={len(calib)}, Evaluation n={len(evalset)}."
-    )
-
-    params = calibrate_domain(calib, min_sample=50)
-    a_all = np.array(params["discrimination"], dtype=float)
-    b_all = np.array(params["thresholds"], dtype=float)
-
-    finite = (
-        np.isfinite(a_all)
-        & np.isfinite(b_all).all(axis=1)
-        & (a_all > 0.1)
-        & (a_all < 10)
-    )
-    kept_ids = [params["item_ids"][i] for i in range(len(a_all)) if finite[i]]
-    if len(kept_ids) < 8:
-        raise RuntimeError(
-            f"Only {len(kept_ids)} items survived calibration filtering; "
-            f"re-run with a different seed or a larger sample."
-        )
-    evalset = evalset[kept_ids]
-
-    bank = ItemBank(
-        item_ids=kept_ids,
-        discrimination=a_all[finite],
-        thresholds=b_all[finite],
-    )
-    print(
-        f"Calibrated {len(a_all)} items, {bank.n_items()} kept after quality filtering "
-        f"(mean discrimination = {a_all[finite].mean():.3f})."
-    )
-
-    resp = evalset.values.astype(int) - 1  # 0-indexed categories
-    full_theta = full_item_eap(bank, resp)
-
-    cat_results = np.array([run_cat(bank, resp[r]) for r in range(len(resp))])
-    theta_cat, sem_cat, n_used = cat_results[:, 0], cat_results[:, 1], cat_results[:, 2]
-
-    r_val = np.corrcoef(theta_cat, full_theta)[0, 1]
-    saving_pct = (1 - n_used.mean() / bank.n_items()) * 100
-    sem_fail_pct = (sem_cat > 0.35).mean() * 100
-
-    print("\n=== CAT vs. full-item evaluation ===")
-    print(f"Full-scale correlation r        : {r_val:.3f}")
-    print(
-        f"Mean items used                 : {n_used.mean():.2f} / {bank.n_items()} "
-        f"({saving_pct:.1f}% item reduction)"
-    )
-    print(f"SEM-threshold shortfall rate     : {sem_fail_pct:.1f}%")
-    print(
-        "\n(These numbers will vary run to run relative to the paper's real-data results, "
-        "since this demo uses simulated responses. Its purpose is to demonstrate the "
-        "calibration -> adaptive-session -> evaluation pipeline end to end, not to "
-        "reproduce the paper's reported figures.)"
-    )
-
-
-if __name__ == "__main__":
-    main()
+# online: batched sessions (B = 2, k = 5); the first one is stored and resumed
+full, cat, lengths = [], [], []
+for n, (_, row) in enumerate(ev.iterrows()):
+    ans = {i: int(row[i]) - 1 for i in bank.item_ids}
+    s = CATSession(bank, exposure_topk=5, seed=n)
+    while not s.should_stop():
+        s.update_batch([(i, ans[i]) for i in s.next_batch(2)])
+        if n == 0 and len(s.used_items) == 2:
+            s = CATSession.from_state(bank, json.loads(json.dumps(s.to_state())))
+    f = CATSession(bank, sem_threshold=0.0, min_items=bank.n_items())
+    for i in bank.item_ids: f.update(i, ans[i])
+    full.append(f.theta_hat); cat.append(s.theta_hat); lengths.append(len(s.used_items))
+print(f"adaptive vs full form: r = {np.corrcoef(cat, full)[0, 1]:.3f}, mean length {np.mean(lengths):.2f} of {bank.n_items()} items")

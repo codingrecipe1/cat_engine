@@ -1,5 +1,17 @@
 __pycache__/
 *.pyc
 .venv/
-*.jsonl
+# inputs and outputs of the validation pipeline are never committed
+work/
+tests/_work/
+raw_data/
+private/
+results/
+figs/
+domain_map.json
+master_items.csv
+registry.json
 *.xlsx
+*.jsonl
+*.npz
+*.pkl
