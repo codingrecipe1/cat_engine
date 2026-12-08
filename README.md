@@ -3,8 +3,7 @@
 GRM-based multi-domain adaptive administration for organizational-diagnosis surveys: the psychometric core, the
 adaptive-session algorithm, and the validation pipeline behind the results of
 
-> Y. Jo, H. Chu, and S. Lee, "Design and Empirical Validation of an IRT-based Adaptive Organizational Diagnosis
-> Survey System," *IEEE Access* (under review).
+> Y. Jo, H. Chu and S. Lee, "Design and Empirical Validation of an IRT-Based Adaptive Organizational Diagnosis Survey System," in IEEE Access, vol. 14, pp. 186292-186315, 2026, doi: 10.1109/ACCESS.2026.3758285..
 
 The batch API endpoints, session persistence, and scheduler are part of the survey operator's backend and are
 given as pseudocode in Appendix C of the paper. The repository contains no survey responses, item wording,
